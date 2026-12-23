@@ -90,6 +90,26 @@
 - **SLA / SLO / SLI** — Promesse contractuelle / objectif interne / indicateur mesuré. *Plus tard, pour la prod.*
 - **GitOps** — La source de vérité de l'infra est Git ; un agent (ex. Argo CD) synchronise le cluster. *Déploiement déclaratif.*
 
+## Erreurs & résilience
+
+- **Exception** — Signal Python qu'une opération a échoué ; remonte la pile jusqu'à un bloc
+  `try/except`. *Non attrapée = erreur 500 pour le client.*
+- **Propagation** — Fait de laisser remonter une exception jusqu'à la couche qui sait la gérer
+  (souvent l'endpoint), plutôt que de la masquer. *Attraper trop bas = erreur avalée.*
+- **Timeout** — Délai maximal au-delà duquel on abandonne un appel réseau. *Sans timeout, une
+  requête bloquée bloque le service.*
+- **Upstream** — Service externe que notre API interroge (ici le feed Vélib'). *Sa panne doit
+  donner une 503 propre, pas une 500.*
+- **503 Service Unavailable** — Code HTTP « service momentanément indisponible ». *Réponse propre
+  quand l'upstream est KO.*
+- **202 Accepted** — Code HTTP « demande acceptée ; résultat partiel ». *Utilisé quand une partie
+  des stations manque.*
+- **Stale** — Donnée périmée (âge > seuil, ici 1 h). *On peut la servir, mais signalée.*
+- **Fail-open / fail-closed** — Servir une donnée ancienne (open) vs refuser la requête (closed).
+  *Choix à documenter.*
+- **`httpx.MockTransport`** — Transport simulé pour tester le client HTTP sans réseau. *Permet
+  d'injecter 500, timeout, JSON cassé…*
+
 ## Sécurité
 
 - **Secret** — Mot de passe, clé, token : jamais dans Git. *.env local, gitignored.*

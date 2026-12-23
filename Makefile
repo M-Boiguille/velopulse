@@ -24,6 +24,9 @@ test: ## Exécute les tests avec pytest
 	$(VENV)/python -m pytest
 	$(VENV)/ruff check
 
+fix-ruff: ## Exécute ruff check --fix
+	$(VENV)/ruff check --fix
+
 clean: ## Supprime l'environnement virtuel et les caches
 	rm -rf .venv __pycache__ .pytest_cache
 
