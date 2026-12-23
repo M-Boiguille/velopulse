@@ -70,6 +70,18 @@
 
 - **Image** — Modèle figé d'un conteneur. **Conteneur** — instance en cours d'exécution de l'image.
 - **Dockerfile** — Recette pour construire une image.
+- **Healthcheck** — Instruction Docker qui exécute périodiquement une sonde dans le conteneur
+  (ici `GET /healthz`) pour indiquer son état `healthy`/`unhealthy`. *Docker peut ainsi signaler
+  un processus bloqué ; cela ne remplace pas les probes Kubernetes.*
+- **Non-root** — Fait d'exécuter le processus dans le conteneur avec un utilisateur non
+  privilégié (ici `appuser`) au lieu de `root`. *Réduit l'impact en cas de compromission
+  (principe du moindre privilège).*
+- **Multi-stage** — Build Docker en plusieurs étapes `FROM` : on compile/installe dans une
+  étape puis on copie seulement les artefacts dans une image finale plus légère. *Utile avec
+  des dépendances à compiler ; ici une seule étape suffit.*
+- **Single-stage (image slim)** — Build Docker en une seule étape `FROM python:3.12-slim`.
+  *Suffisant pour une application Python pure sans compilation ; l'image fait ~146 MB, un
+  multi-stage ou alpine apporterait peu pour plus de complexité.*
 - **Registry** — Stockage d'images (ex. GHCR). *On y publie les images versionnées.*
 - **Orchestration** — Piloter des conteneurs à l'échelle (ex. Kubernetes).
 - **Kubernetes (K8s)** — Orchestrateur de conteneurs. **Pod** — plus petite unité (1+ conteneurs). **Deployment** — gère les pods. **Service** — accès réseau stable.

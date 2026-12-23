@@ -1,0 +1,12 @@
+**/.env*
+**/__pycache__/
+**/.pytest_cache
+**/*.py[cod]
+**/.git
+**/.venv
+**/.ruff_cache
+**/tests/
+**/scratch/
+**/.notes/
+**/*.md
+**/Makefile

@@ -20,8 +20,8 @@
 
 Préfixe complet : `https://velib-metropole-opendata.smovengo.cloud/`.
 
-> Les réponses amont contiennent ~1 500 stations ; VeloPulse ne conserve que les 3 stations
-> surveillées et ignore les champs inconnus (`extra="ignore"`).
+> Les réponses amont contiennent ~1 500 stations ; VeloPulse ne conserve que les stations
+> listées dans `VELIB_STATIONS` (3 par défaut) et ignore les champs inconnus (`extra="ignore"`).
 
 ### Stations surveillées
 
@@ -31,9 +31,10 @@ Préfixe complet : `https://velib-metropole-opendata.smovengo.cloud/`.
 | `237624030` | `9032` | Mathurins - Auber |
 | `54000610` | `16025` | Jean de la Fontaine - Boulainvilliers |
 
-La correspondance nom ↔ `station_id` a été vérifiée en live le 2026-12-22. La liste est
-codée en dur dans `WATCHED_STATIONS` (`app/main.py:35`) ; sa configuration par variable
-d'environnement (`VELIB_STATIONS`) est prévue à l'itération 1.3.
+La correspondance nom ↔ `station_id` a été vérifiée en live le 2026-12-22. La liste est lue
+au démarrage depuis la variable d'environnement `VELIB_STATIONS` (ou `app/.env`), au format
+JSON de `station_id` entiers ; elle doit être non vide (voir [Configuration](#configuration)).
+Elle est configurable sans modifier le code ; un redémarrage est nécessaire pour la changer.
 
 ---
 
@@ -42,7 +43,7 @@ d'environnement (`VELIB_STATIONS`) est prévue à l'itération 1.3.
 ### `GET /version`
 
 Renvoie la version SemVer de l'application, lue dans la variable d'environnement
-`VERSION` (chargée depuis `app/.env` au démarrage).
+`VERSION` (ou `app/.env`) au démarrage.
 
 **Réponse `200 OK`**
 
@@ -50,8 +51,9 @@ Renvoie la version SemVer de l'application, lue dans la variable d'environnement
 {"version": "v0.1.0"}
 ```
 
-Si `VERSION` n'est pas définie, la réponse est `{"version": null}` (voir Dépannage README).
-Aucun appel amont n'est effectué.
+`VERSION` est obligatoire : si elle est absente ou vide, l'application refuse de démarrer
+(`RuntimeError` dans le `lifespan`, voir [Configuration](#configuration)) et ne sert aucune
+requête. Aucun appel amont n'est effectué.
 
 ---
 
@@ -70,7 +72,7 @@ Sonde de liveness : vérifie seulement que le processus HTTP répond.
 
 ### `GET /availability`
 
-Renvoie l'état temps réel des 3 stations surveillées.
+Renvoie l'état temps réel des stations surveillées (3 par défaut, selon `VELIB_STATIONS`).
 
 #### Codes de statut
 
@@ -108,8 +110,8 @@ Renvoie l'état temps réel des 3 stations surveillées.
 |---|---|---|
 | `last_update` | `integer` | Horodatage Unix (secondes) `lastUpdatedOther` du flux `station_status` amont |
 | `stale` | `boolean` | Fraîcheur du **cache mémoire** (âge > intervalle de rafraîchissement). Vaut `false` sur toute réponse servie après un rafraîchissement réussi ; voir « Fraîcheur & cache » |
-| `stations` | `array<Station>` | Stations présentes dans les **deux** flux, dans l'ordre de `WATCHED_STATIONS` |
-| `missing` | `array<integer>` | `station_id` surveillés absents d'au moins un des deux flux (ordre de `WATCHED_STATIONS`) ; vide en nominal |
+| `stations` | `array<Station>` | Stations présentes dans les **deux** flux, dans l'ordre de `VELIB_STATIONS` |
+| `missing` | `array<integer>` | `station_id` surveillés absents d'au moins un des deux flux (ordre de `VELIB_STATIONS`) ; vide en nominal |
 
 #### Objet `Station`
 
@@ -173,7 +175,7 @@ Format : `{"detail": "<message>"}` (généré par `HTTPException` FastAPI).
 | `detail` | Cause côté amont |
 |---|---|
 | `"Invalid schema (<Modèle>)"` | JSON valide mais schéma invalide : champ requis manquant, mauvais type, `data.stations` non liste… |
-| `"Upstream timeout"` | Pas de réponse en **3 s** (`httpx.TimeoutException`) |
+| `"Upstream timeout"` | Pas de réponse dans le timeout configuré (`TIMEOUT`, 3 s par défaut ; `httpx.TimeoutException`) |
 | `"Upstream HTTP <code>"` | Réponse HTTP 4xx/5xx de l'upstream (ex. `"Upstream HTTP 500"`, `"Upstream HTTP 404"`) |
 | `"Upstream unreachable"` | Erreur réseau/DNS/connexion (`httpx.RequestError` hors timeout) |
 | `"Upstream invalid JSON"` | Corps de réponse non JSON (ex. page HTML) |
@@ -196,11 +198,31 @@ donnent une `500` générique FastAPI.
 
 - **Cache** : en mémoire, dans le processus (`StationsMemory`). Aucun cache distribué, aucune
   persistance ; un redémarrage vide le cache.
-- **Timeout amont** : 3 s par appel HTTP (`fetch_data(timeout=3)`).
-- **Appels par rafraîchissement** : 2, séquentiels (`station_information` puis `station_status`).
-  Le cache n'est mis à jour que si **les deux** appels et la fusion réussissent.
-- **Intervalle de rafraîchissement** : `max(900 s, ttl amont)`. Le flux live annonce `ttl = 3600`,
-  donc **1 h** en pratique ; le plancher de 900 s (15 min) évite de marteler l'upstream.
+- **Timeout amont** : `TIMEOUT` secondes (3 s par défaut ; fallback avec warning si absent).
+  Le client `httpx.AsyncClient` est créé une fois au démarrage avec ce timeout et partagé
+  entre les requêtes.
+- **Appels par rafraîchissement** : 1 ou 2, séquentiels. `station_information` n'est appelé
+  que si le cache infos est expiré (24 h) ou vide ; `station_status` est toujours appelé
+  pendant un rafraîchissement. Le cache n'est mis à jour que si les appels requis et la
+  fusion réussissent.
+- **Intervalle de rafraîchissement (statut)** : `max(900 s, ttl amont)`. Le flux live annonce
+  `ttl = 3600`, donc **1 h** en pratique ; le plancher de 900 s (15 min) évite de marteler
+  l'upstream.
+- **Cache infos 24 h** : `name` et `capacity` proviennent de `station_information` et sont
+  conservés dans `StationsMemory` ; ils sont réutilisés tant que `infos_last_update` (le
+  `lastUpdatedOther` du flux infos) a moins de **24 h** (`H24 = 86400 s`). L'API ne refetch
+  donc les infos qu'au premier rafraîchissement (cache vide) puis à l'expiration 24 h, lors
+  d'un rafraîchissement du statut. L'expiration du cache infos n'est testée que lorsqu'un
+  rafraîchissement est déclenché par le cache statut ; tant que le statut est frais, la
+  réponse en cache continue d'être servie. Un changement amont de nom ou de capacité peut
+  rester invisible jusqu'à 24 h ; un redémarrage vide le cache et force un nouveau fetch.
+  La fraîcheur infos est évaluée sur `lastUpdatedOther` amont, pas sur l'heure de récupération
+  locale.
+- **Échecs et préservation des caches** : si le fetch `station_information` échoue, les caches
+  infos et statut restent inchangés. Si le fetch infos réussit mais que le fetch
+  `station_status` ou la fusion `StationVelib` échoue ensuite, le nouveau cache infos est
+  conservé (les infos sont valides) tandis que le cache statut, `last_update` et `fetched_at`
+  restent inchangés.
 - **Verrou** : `asyncio.Lock` pour éviter que des requêtes concurrentes déclenchent plusieurs
   rafraîchissements simultanés (par processus ; chaque worker a son propre cache et son verrou).
 - **`stale` station** : `now - last_reported > 3600 s` (constante `STATION_STALE`). Une station
@@ -208,9 +230,11 @@ donnent une `500` générique FastAPI.
 - **`stale` racine** : reflète l'âge du cache par rapport à l'intervalle de rafraîchissement.
   En pratique, un cache périmé déclenche un rafraîchissement : soit il réussit (`stale: false`),
   soit l'API renvoie `503`. Ce champ vaut donc `false` sur toute réponse `200`/`202` servie.
-- **Politique de panne : fail-closed assumée**. Quand le cache est expiré et que l'upstream
-  échoue, l'API renvoie `503` ; elle **ne sert pas** l'ancien cache avec `stale: true`.
-  Choix à rediscuter (fail-open) si la disponibilité prime sur la fraîcheur.
+- **Politique de panne : fail-closed assumée**. Quand le cache statut est expiré et que
+  l'upstream échoue, l'API renvoie `503` ; elle **ne sert pas** l'ancien cache avec
+  `stale: true`. Le cache en mémoire n'est pas effacé pour autant : il reste inchangé jusqu'au
+  prochain rafraîchissement réussi. Choix à rediscuter (fail-open) si la disponibilité prime
+  sur la fraîcheur.
 - **Fraîcheur amont non contrôlée au niveau racine** : `stale` racine est calculé sur l'heure
   de récupération locale, pas sur `lastUpdatedOther`. Une donnée amont ancienne mais récupérée
   avec succès reste signalée `stale: false` au niveau racine ; seuls les `stale` par station
@@ -246,14 +270,21 @@ ou à documenter comme tolérance assumée.
 
 ## Tests et injection de dépendance
 
-- Le client HTTP est injecté par la dépendance FastAPI `get_http_client()` (`app/main.py`) :
-  elle ouvre un `httpx.AsyncClient` (timeout 3 s) par requête et le ferme en sortie. Elle est
-  passée à `get_availability` via `Depends`, puis transmise à `fetch_data()` et aux fonctions
-  `fetch_stations_*()`.
-- Les tests de `GET /availability` (`app/tests/test_availability.py`) remplacent cette
-  dépendance avec `app.dependency_overrides[get_http_client]` et un client construit sur
-  `httpx.MockTransport` (`http_client_override()` dans `app/tests/fakes.py`). Aucun patch de
+- Le client HTTP est créé dans `lifespan()` (`app/main.py`) avec
+  `httpx.AsyncClient(timeout=settings.timeout)` puis partagé par toutes les requêtes via
+  `app.state.http_client`. Les dépendances FastAPI `get_settings()`, `get_http_client()`,
+  `get_memory()` et `get_refresh_lock()` exposent les objets de `app.state` ; `get_availability()`
+  les reçoit via `Depends`.
+- Les tests (`tests/test_availability.py`, `tests/test_config.py`, `tests/test_memory.py`,
+  `tests/test_main.py`) remplacent `get_http_client` avec
+  `main.app.dependency_overrides[main.get_http_client]` et un client construit sur
+  `httpx.MockTransport` (`http_client_override()` dans `tests/fakes.py`). Aucun patch de
   `httpx.AsyncClient`, aucune requête réseau réelle.
+- Le `TestClient` est utilisé en gestionnaire de contexte pour exécuter le `lifespan`. Les tests
+  de configuration écrivent leurs propres fichiers `.env` temporaires dans `tmp_path` (variantes
+  sans `VELIB_STATIONS`, sans `TIMEOUT`, sans `VERSION`) et couvrent aussi le démarrage sans
+  fichier `.env` ; aucun fichier `.env.*` n'est requis dans le dépôt (`.env.example` n'est pas
+  chargé comme configuration par l'application).
 
 ---
 
@@ -278,22 +309,34 @@ Documentation interactive FastAPI (indicative, sans `response_model` détaillé)
 
 ## Configuration
 
-| Variable | Rôle | Défaut | Exemple |
+| Variable | Rôle | Comportement si absente / vide | Exemple |
 |---|---|---|---|
-| `VERSION` | Version SemVer renvoyée par `/version` | aucune (`null`) | `v0.1.0` |
+| `VERSION` | Version SemVer renvoyée par `/version` | **Critique** : `RuntimeError` au démarrage | `v0.1.0` |
+| `VELIB_STATIONS` | Liste JSON de `station_id` GBFS à surveiller | **Critique** : `RuntimeError` au démarrage si absente ou `[]` | `[82550543, 237624030, 54000610]` |
+| `TIMEOUT` | Timeout HTTP upstream en secondes | Non critique : fallback `3` s + log warning | `3` |
 
-Les variables sont chargées depuis `app/.env` (non versionné) via `python-dotenv` ;
-voir `app/.env.example`.
+Les variables sont chargées par `pydantic-settings` depuis `app/.env` (non versionné) et depuis
+l'environnement du processus ; les variables d'environnement ont priorité sur `.env`. En
+Docker, `.env` est exclu de l'image (`.dockerignore`) et les valeurs sont passées à l'exécution
+avec `-e` ou `--env-file`. Voir `app/.env.example` pour le modèle local.
+
+Si `VERSION` ou `VELIB_STATIONS` manque, le `lifespan` lève une `RuntimeError` avant d'accepter
+du trafic : l'application ne démarre pas. `TIMEOUT` utilise la sentinelle `-1` pour « absent »
+puis bascule sur `3` s avec un log d'avertissement. Une valeur mal formée (JSON de
+`VELIB_STATIONS` invalide, entier invalide pour `TIMEOUT`) fait échouer le démarrage via la
+validation `pydantic-settings`.
 
 ---
 
 ## Limites connues (v0.1.0)
 
-- 3 stations codées en dur (pas encore de `VELIB_STATIONS`).
+- La liste `VELIB_STATIONS` est lue au démarrage : pas de rechargement à chaud sans redémarrage.
+- Cache des infos (nom/capacité) conservé jusqu'à 24 h : une modification amont peut rester
+  invisible jusqu'à expiration ; cache perdu au redémarrage.
 - Pas de `/metrics`, pas de `/readyz`, pas de logs applicatifs, pas de retry.
 - Cache local au processus, perdu au redémarrage et non partagé entre workers.
-- Deux appels amont séquentiels par rafraîchissement ; client HTTP injecté par requête,
-  sans pool partagé entre requêtes.
+- 1 à 2 appels amont séquentiels par rafraîchissement ; client HTTP partagé par processus,
+  sans pool entre workers.
 - Pas de gestion CORS ni d'en-têtes `Cache-Control`.
 - Pas de champs docks libres (`num_docks_available`) ni de coordonnées dans la réponse.
 - Pas de versionnage d'URL ; compatibilité à gérer le jour où le contrat évolue.
@@ -303,4 +346,5 @@ voir `app/.env.example`.
 - [`docs/SOURCES.md`](SOURCES.md) — source de données et risques.
 - [`docs/ROADMAP.md`](ROADMAP.md) — itération 1.2 (contrat `/availability`) et suites.
 - [`docs/GLOSSARY.md`](GLOSSARY.md) — termes (stale, upstream, 503, 202, fail-open/closed…).
-- Tests : [`app/tests/test_availability.py`](../app/tests/test_availability.py).
+- Tests : [`tests/test_availability.py`](../tests/test_availability.py),
+  [`tests/test_config.py`](../tests/test_config.py).
