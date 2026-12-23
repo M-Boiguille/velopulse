@@ -80,6 +80,11 @@ Sortie attendue :
 - `/version` renvoie `null` → `app/.env` absent ou sans `VERSION` ; relancer `make build` ou
   copier `app/.env.example` vers `app/.env`.
 
+## API
+
+Contrat HTTP complet (endpoints, schémas, codes `200`/`202`/`503`, fraîcheur et cache) :
+[`docs/API.md`](docs/API.md).
+
 ## Roadmap
 
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) : roadmap spirale v0, 3 passes / 16 itérations.
