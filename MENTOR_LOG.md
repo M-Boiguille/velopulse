@@ -45,3 +45,26 @@
   dans `JSONResponse`, TTL top-level vs par station. Progrès : tests d'abord, itérations
   courtes, bonnes questions de contrat.
 - Prochaine étape : itération 1.3 (#4) — conteneur Docker reproductible non-root.
+
+## 2026-12-23 — Itération 1.3 terminée
+
+- PR #22 mergée (squash `41ce689`), review bot `velopulse-mentor` APPROVED ; issue #4 fermée,
+  board Done.
+- Image `python:3.12-slim` single-stage (~146 MB) : `appuser` non-root, `pip --no-cache-dir`,
+  requirements copiés avant le code, `.dockerignore` propre (vérifié : aucun `.env`, cache ni
+  `.pyc` dans l'image), healthcheck `urllib` (`start-period=5s`) vérifié `healthy`.
+- Configuration par env via `pydantic-settings` : `VERSION` et `VELIB_STATIONS` (JSON) critiques
+  → `RuntimeError` dans le lifespan ; `TIMEOUT` absent → warning + fallback 3 s. `make docker-run`
+  passe par `--env-file app/.env` (guillemets retirés de `VERSION` dans `.env.example`).
+- Cache infos 24 h (`station_information`) : noms/capacités quasi statiques, upstream parfois
+  > 3 s ; cache préservé si échec, expiration 24 h testée, limite documentée dans `docs/API.md`.
+- Décisions/reculs : restructuration `app/` → `velopulse_app/` abandonnée (cassait Makefile/docs,
+  inutile pour Docker) ; healthcheck `curl` remplacé (absent de slim) ; `os._exit` remplacé par
+  `RuntimeError` ; fixtures `.env.*` ignorées par Git remplacées par `tmp_path`.
+- Tests déplacés à la racine `tests/` (73 tests hermétiques, `ruff` clean) ; README/API/GLOSSARY
+  complétés (Docker, env, cache infos, dépannage). Blocages récurrents : herméticité des tests,
+  sémantique `--env-file`, sémantique `.dockerignore` (`**/`). Progrès : vérifications par
+  preuves (image inspectée, conteneur sondé, tests sans fichiers locaux).
+- NIT restants : `infos_response = None`, `"WARN:"` redondant, `TIMEOUT <= 0` non validé,
+  `docker-stop` hors `.PHONY`.
+- Prochaine étape : itération 1.4 (#5) — CI GitHub Actions.
