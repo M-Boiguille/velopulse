@@ -48,9 +48,7 @@ def validate_by_type[ModelT: BaseModel](
     try:
         return model_cls.model_validate(value)
     except ValidationError as exc:
-        raise UpstreamSchemaError(
-            f"Invalid schema ({model_cls.__name__})"
-        ) from exc
+        raise UpstreamSchemaError(f"Invalid schema ({model_cls.__name__})") from exc
 
 
 async def get_http_client() -> AsyncIterator[httpx.AsyncClient]:
@@ -58,11 +56,9 @@ async def get_http_client() -> AsyncIterator[httpx.AsyncClient]:
         yield client
 
 
-async def fetch_data(
-    url: str, client: httpx.AsyncClient, timeout: int = REQUEST_TIMEOUT
-) -> dict[str, Any]:
+async def fetch_data(url: str, client: httpx.AsyncClient) -> dict[str, Any]:
     """Récupère le JSON d'une API via l'argument url."""
-    resp = await client.get(url, timeout=timeout)
+    resp = await client.get(url)
     resp.raise_for_status()
     data = resp.json()
     return data
