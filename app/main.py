@@ -1,16 +1,16 @@
 import asyncio
-import os
+import logging
 from collections.abc import AsyncIterator
-from pathlib import Path
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 import httpx
-from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 
 from .classes import (
+    Settings,
     StationInfos,
     StationsMemory,
     StationStatus,
@@ -20,12 +20,6 @@ from .classes import (
     UpstreamSchemaError,
 )
 
-load_dotenv(Path(__file__).with_name(".env"))
-
-
-app = FastAPI()
-
-VERSION = os.environ.get("VERSION")
 STATIONS_STATUS_URL = (
     "https://velib-metropole-opendata.smovengo.cloud/"
     "opendata/Velib_Metropole/station_status.json"
@@ -34,12 +28,52 @@ STATIONS_INFOS_URL = (
     "https://velib-metropole-opendata.smovengo.cloud/"
     "opendata/Velib_Metropole/station_information.json"
 )
-WATCHED_STATIONS = [82550543, 237624030, 54000610]
-REQUEST_TIMEOUT = 3
 
-memory = StationsMemory()
 
-refresh_lock = asyncio.Lock()
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings = Settings()
+
+    app.state.settings = settings
+    app.state.memory = StationsMemory()
+    app.state.refresh_lock = asyncio.Lock()
+    app.state.logger = logging.getLogger(__name__)
+
+    if settings.velib_stations == []:
+        raise RuntimeError("env var missing -> `VELIB_STATIONS=[<int>]`.")
+    if settings.version == "":
+        raise RuntimeError("env var missing -> `VERSION='<str>'`.")
+    if settings.timeout == -1:
+        settings.timeout = 3
+        app.state.logger.warning(
+            "WARN: env var missing -> 'TIMEOUT=<int>'.\nFallback on '3 seconds' default value."
+        )
+
+    client = httpx.AsyncClient(timeout=settings.timeout)
+    app.state.http_client = client
+    try:
+        yield
+    finally:
+        await client.aclose()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+def get_settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def get_http_client(request: Request) -> httpx.AsyncClient:
+    return request.app.state.http_client
+
+
+def get_memory(request: Request) -> StationsMemory:
+    return request.app.state.memory
+
+
+def get_refresh_lock(request: Request) -> asyncio.Lock:
+    return request.app.state.refresh_lock
 
 
 def validate_by_type[ModelT: BaseModel](
@@ -51,102 +85,120 @@ def validate_by_type[ModelT: BaseModel](
         raise UpstreamSchemaError(f"Invalid schema ({model_cls.__name__})") from exc
 
 
-async def get_http_client() -> AsyncIterator[httpx.AsyncClient]:
-    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
-        yield client
-
-
 async def fetch_data(url: str, client: httpx.AsyncClient) -> dict[str, Any]:
-    """Récupère le JSON d'une API via l'argument url."""
     resp = await client.get(url)
     resp.raise_for_status()
-    data = resp.json()
-    return data
+    return resp.json()
 
 
-async def fetch_stations_infos(client: httpx.AsyncClient) -> dict[int, StationInfos]:
-    """Orchestre la récupération et le tri du nom des stations."""
+async def fetch_stations_infos(
+    client: httpx.AsyncClient,
+    velib_stations: list[int],
+) -> tuple[dict[int, StationInfos], UpdatedInfos]:
     raw_resp = await fetch_data(STATIONS_INFOS_URL, client)
     valid_resp = validate_by_type(UpdatedInfos, raw_resp)
-    stations_infos: dict[int, StationInfos] = {}
-    for station in valid_resp.data.stations:
-        if station.id in WATCHED_STATIONS:
-            stations_infos[station.id] = station
-    return stations_infos
+    watched = set(velib_stations)
+    stations_infos = {
+        station.id: station
+        for station in valid_resp.data.stations
+        if station.id in watched
+    }
+    return stations_infos, valid_resp
 
 
 async def fetch_stations_status(
     client: httpx.AsyncClient,
+    velib_stations: list[int],
 ) -> tuple[dict[int, StationStatus], UpdatedStatus]:
-    """Orchestre la récupération et le tri du statut des stations."""
     raw_resp = await fetch_data(STATIONS_STATUS_URL, client)
     valid_resp = validate_by_type(UpdatedStatus, raw_resp)
-    stations_status: dict[int, StationStatus] = {}
-    for station in valid_resp.data.stations:
-        if station.id in WATCHED_STATIONS:
-            stations_status[station.id] = station
+    watched = set(velib_stations)
+    stations_status = {
+        station.id: station
+        for station in valid_resp.data.stations
+        if station.id in watched
+    }
     return stations_status, valid_resp
 
 
-def merge_infos_status(s_infos, s_status) -> list[StationVelib]:
+def merge_infos_status(
+    s_infos: dict[int, StationInfos],
+    s_status: dict[int, StationStatus],
+    velib_stations: list[int],
+) -> list[StationVelib]:
     stations: list[StationVelib] = []
-    for station_id in WATCHED_STATIONS:
-        if not s_infos.get(station_id) or not s_status.get(station_id):
+    for station_id in velib_stations:
+        info = s_infos.get(station_id)
+        st = s_status.get(station_id)
+        if not info or not st:
             continue
-        merged = s_infos[station_id].model_dump() | s_status[station_id].model_dump()
-        station = validate_by_type(StationVelib, merged)
-        stations.append(station)
+        merged = info.model_dump() | st.model_dump()
+        stations.append(validate_by_type(StationVelib, merged))
     return stations
 
 
-async def get_status(client: httpx.AsyncClient) -> dict[str, Any]:
-    """Orchestre la récupération et du nettoyage des stations."""
+async def get_status(
+    client: httpx.AsyncClient,
+    memory: StationsMemory,
+    refresh_lock: asyncio.Lock,
+    settings: Settings,
+) -> dict[str, Any]:
     if not memory.is_stale():
         return memory.status()
+
     async with refresh_lock:
         if memory.is_stale():
-            stations_infos = await fetch_stations_infos(client)
-            stations_status, status_response = await fetch_stations_status(client)
-            stations_full = merge_infos_status(stations_infos, stations_status)
+            infos_stale = memory.is_infos_stale()
+            if infos_stale:
+                stations_infos, infos_response = await fetch_stations_infos(
+                    client, settings.velib_stations
+                )
+                memory.set_update_infos(infos_response.last_update, stations_infos)
+            else:
+                stations_infos = memory.get_stations_infos()
+            stations_status, status_response = await fetch_stations_status(
+                client, settings.velib_stations
+            )
+            stations_full = merge_infos_status(
+                stations_infos, stations_status, settings.velib_stations
+            )
             memory.set_update_data(status_response.ttl, status_response.last_update)
-            memory.update_stations(stations_full, WATCHED_STATIONS)
+            memory.update_stations(stations_full, settings.velib_stations)
         return memory.status()
 
 
-async def get_all_stations(client: httpx.AsyncClient) -> dict[str, Any]:
-    """Récupération des stations et traduction des erreurs en 503."""
+async def get_all_stations(
+    client: httpx.AsyncClient,
+    memory: StationsMemory,
+    refresh_lock: asyncio.Lock,
+    settings: Settings,
+) -> dict[str, Any]:
     try:
-        return await get_status(client)
+        return await get_status(client, memory, refresh_lock, settings)
     except UpstreamSchemaError as e:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)) from e
+    except httpx.TimeoutException as e:
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(e),
-        )
-    except httpx.TimeoutException:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Upstream timeout",
-        )
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="Upstream timeout"
+        ) from e
     except httpx.HTTPStatusError as e:
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Upstream HTTP {e.response.status_code}",
-        )
-    except httpx.RequestError:
+        ) from e
+    except httpx.RequestError as e:
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Upstream unreachable",
-        )
-    except ValueError:
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="Upstream unreachable"
+        ) from e
+    except ValueError as e:
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Upstream invalid JSON",
-        )
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="Upstream invalid JSON"
+        ) from e
 
 
 @app.get("/version")
-def version():
-    return {"version": VERSION}
+def version(settings: Annotated[Settings, Depends(get_settings)]):
+    return {"version": settings.version}
 
 
 @app.get("/healthz")
@@ -157,13 +209,11 @@ def get_health():
 @app.get("/availability")
 async def get_availability(
     client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
+    memory: Annotated[StationsMemory, Depends(get_memory)],
+    refresh_lock: Annotated[asyncio.Lock, Depends(get_refresh_lock)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ):
-
-    payload = await get_all_stations(client)
-
+    payload = await get_all_stations(client, memory, refresh_lock, settings)
     if payload.get("missing"):
-        return JSONResponse(
-            status_code=status.HTTP_202_ACCEPTED,
-            content=payload,
-        )
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=payload)
     return payload

@@ -6,12 +6,13 @@ import httpx
 
 from app import main
 
-WATCHED = main.WATCHED_STATIONS
+VELIB_STATIONS = [82550543, 237624030, 54000610]
+FAKE_TIMEOUT = 3
 
 
 def infos_payload(ids=None, *, ttl=3600, last_updated_age=30):
     if ids is None:
-        ids = WATCHED
+        ids = VELIB_STATIONS
     return {
         "ttl": ttl,
         "lastUpdatedOther": int(time.time()) - last_updated_age,
@@ -40,7 +41,7 @@ def status_payload(
     is_returning=1,
 ):
     if ids is None:
-        ids = WATCHED
+        ids = VELIB_STATIONS
     now = int(time.time())
     return {
         "ttl": ttl,
@@ -95,13 +96,11 @@ class FakeUpstream:
         return [call for call in self.calls if call == main.STATIONS_STATUS_URL]
 
 
-def http_client_override(upstream):
+def http_client_override(upstream, timeout=FAKE_TIMEOUT):
     transport = httpx.MockTransport(upstream.handler)
 
     async def override_get_http_client():
-        async with httpx.AsyncClient(
-            transport=transport, timeout=main.REQUEST_TIMEOUT
-        ) as client:
+        async with httpx.AsyncClient(transport=transport, timeout=timeout) as client:
             yield client
 
     return override_get_http_client
